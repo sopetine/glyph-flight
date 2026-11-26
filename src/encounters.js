@@ -6,15 +6,15 @@ export const bossArmorTime = 2.48
 export const sectors = {
   moon: {
     boss: 'Boreal Warden', enemy: 'Frost scout', effect: 'Cryostorm',
-    kind: 0, guns: 5, cadence: 1.46, shotSpeed: 122, shotColor: 5,
+    rival: 'Glacier Hydra', kind: 0, guns: 5, cadence: 1.46, shotSpeed: 122, shotColor: 5,
   },
   rings: {
     boss: 'Halo Corsair', enemy: 'Ring raider', effect: 'Ion shear',
-    kind: 1, guns: 6, cadence: 1.32, shotSpeed: 132, shotColor: 3,
+    rival: 'Prism Reaver', kind: 1, guns: 6, cadence: 1.32, shotSpeed: 132, shotColor: 3,
   },
   ember: {
     boss: 'Furnace Leviathan', enemy: 'Cinder striker', effect: 'Plasma wake',
-    kind: 2, guns: 7, cadence: 1.29, shotSpeed: 144, shotColor: 4,
+    rival: 'Solar Manticore', kind: 2, guns: 7, cadence: 1.29, shotSpeed: 144, shotColor: 4,
   },
 }
 
@@ -37,6 +37,7 @@ export class Encounters {
     this.formation = 0
     this.nextWave = 4.3
     this.bossLaunched = false
+    this.rivalLaunched = false
     this.enemies.length = 0
     this.hostiles.length = 0
     this.allies.length = 0
@@ -59,9 +60,10 @@ export class Encounters {
     }
   }
 
-  launchBoss(flight, profile) {
-    this.bossLaunched = true
-    const hp = flight.route.id === 'test' ? 7 + profile.kind * 2 : 17 + profile.kind * 4
+  launchBoss(flight, profile, rival = false) {
+    if (rival) this.rivalLaunched = true
+    else this.bossLaunched = true
+    const hp = flight.route.id === 'test' ? 7 + profile.kind * 2 : rival ? 13 + profile.kind * 3 : 17 + profile.kind * 4
     this.enemies.length = 0
     this.hostiles.length = 0
     this.bossArrival = flight.time
@@ -72,7 +74,7 @@ export class Encounters {
     flight.nextWave = flight.time + (flight.route.id === 'test' ? 2.9 : 4.2)
     this.enemies.push({
       x: W * .5, y: -64, z: -21, hp, maxHp: hp, radius: 43,
-      age: 0, phase: 0, side: 1, kind: profile.kind, name: profile.boss,
+      age: 0, phase: 0, side: 1, kind: profile.kind, name: rival ? profile.rival : profile.boss, rival,
       tilt: 0, nextShot: 1.70, pattern: 0, boss: true,
     })
     flight.events.push('boss')
@@ -82,15 +84,16 @@ export class Encounters {
     if (this.hostiles.length >= 40) return
     const aim = Math.atan2(flight.ship.y - enemy.y, flight.ship.x - enemy.x)
     const pattern = enemy.boss ? enemy.pattern++ : 0
-    const count = enemy.boss ? profile.guns : (profile.kind === 2 ? 2 : 1)
+    const count = enemy.boss ? profile.guns + Number(enemy.rival) : (profile.kind === 2 ? 2 : 1)
     const interval = enemy.boss ? [0.27, .20, .24][profile.kind] : .22
-    const parallel = enemy.boss && profile.kind === 1
-    const lead = enemy.boss && profile.kind === 2 ? (pattern % 2 ? -.14 : .14) : 0
+    const parallel = enemy.boss && profile.kind === 1 && !enemy.rival
+    const lead = enemy.rival ? Math.sin(pattern * 1.9) * .35 : enemy.boss && profile.kind === 2 ? (pattern % 2 ? -.14 : .14) : 0
     for (let i = 0; i < count && this.hostiles.length < 42; i++) {
       const slot = i - (count - 1) / 2
       const angle = parallel ? Math.PI / 2 : clamp(aim, .62, 2.52) + slot * interval + lead
-      const fromX = parallel ? clamp(flight.ship.x, 118, 282) + slot * 54 + (pattern % 2 ? -9 : 9) : enemy.x
-      const speed = profile.shotSpeed + (enemy.boss ? 14 : 0) + (profile.kind === 2 ? i * 6 : 0)
+      const fromX = parallel ? clamp(flight.ship.x, 118, 282) + slot * 54 + (pattern % 2 ? -9 : 9) :
+        enemy.x + (enemy.rival ? (i % 2 ? 28 : -28) : 0)
+      const speed = profile.shotSpeed + (enemy.boss ? 14 : 0) + (profile.kind === 2 ? i * 6 : 0) + (enemy.rival && i % 2 ? 24 : 0)
       this.hostiles.push({
         x: fromX, y: enemy.y + (enemy.boss ? 23 : 14), z: enemy.z,
         vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
@@ -105,15 +108,27 @@ export class Encounters {
     const profile = sectors[flight.route.sectors[flight.sector]]
     const lastAt = flight.route.changes[flight.sector + 1] ?? flight.route.duration
     const test = flight.route.id === 'test'
-    if (lastAt - flight.time <= (test ? 8.2 : 27) && !this.bossLaunched) this.launchBoss(flight, profile)
-    if (!this.bossLaunched && flight.sectorAge >= this.nextWave) this.spawnWave(flight, profile)
+    const rival = this.enemies.find((enemy) => enemy.rival)
+    if (rival && rival.age >= 21) {
+      this.enemies = this.enemies.filter((enemy) => enemy !== rival)
+      this.hostiles.length = 0
+      flight.lastBossRetreat = flight.time
+      flight.addParticles(rival.x, rival.y, 24, 'ship', .76, rival.z)
+    }
+    const activeBoss = this.enemies.some((enemy) => enemy.boss)
+    if (!activeBoss) {
+      if (lastAt - flight.time <= (test ? 8.2 : 27) && !this.bossLaunched) this.launchBoss(flight, profile)
+      else if (!test && !this.rivalLaunched && flight.sectorAge >= (lastAt - flight.route.changes[flight.sector]) * .465) {
+        this.launchBoss(flight, profile, true)
+      } else if (!this.bossLaunched && flight.sectorAge >= this.nextWave) this.spawnWave(flight, profile)
+    }
 
     for (const enemy of this.enemies) {
       enemy.age += delta
       const previousX = enemy.x
       if (enemy.boss) {
         enemy.y = Math.min(181 + Math.sin(enemy.age * .85) * 13, -64 + enemy.age * 124)
-        enemy.x = W * .5 + Math.sin(enemy.age * (.55 + .08 * enemy.kind)) * (test ? 53 : 85)
+        enemy.x = W * .5 + Math.sin(enemy.age * (.55 + .08 * enemy.kind)) * (enemy.rival ? 96 : test ? 53 : 85)
         enemy.z = -15 + Math.sin(enemy.age * .72) * 9
       } else {
         enemy.y += delta * (48 + enemy.kind * 16)
@@ -148,6 +163,7 @@ export class Encounters {
       ally.y = 399 - Math.sin(flight.sectorAge * .72) * 24
       if (!ally.dropped && (lane >= W * .53 || (lane > 42 && flight.hull < 3 && Math.abs(ally.x - flight.ship.x) < 32))) {
         ally.dropped = true
+        flight.dropCache(ally.x + 25, ally.y - 6, -11, true)
         for (let i = -1; i < 2; i++) {
           flight.shards.push({
             x: ally.x + i * 19, y: ally.y + i * 4, z: -9,
@@ -160,22 +176,29 @@ export class Encounters {
   }
 
   shootEnemy(flight, shot) {
-    const index = this.enemies.findIndex((enemy) => distance(enemy, shot) < enemy.radius + 3)
+    const index = this.enemies.findIndex((enemy) => !shot.struck?.has(enemy) && distance(enemy, shot) < enemy.radius + 3)
     if (index < 0) return false
     const target = this.enemies[index]
+    shot.struck?.add(target)
+    this.damageEnemy(flight, target, shot.damage ?? 1, shot)
+    return target
+  }
+
+  damageEnemy(flight, target, damage, shot) {
     const armored = target.boss && target.age < bossArmorTime
-    if (!armored) target.hp--
+    if (!armored) target.hp -= damage
     flight.addParticles(shot.x, shot.y, 4, 'rock', .25, shot.z)
     if (target.hp > 0) {
       flight.events.push('hit')
       flight.addBlast(shot.x, shot.y, shot.z, 'hit')
       return true
     }
-    this.enemies.splice(index, 1)
+    this.enemies.splice(this.enemies.indexOf(target), 1)
     const count = target.boss ? 12 : 3
     flight.score += target.boss ? 1100 : 180
     if (target.boss) {
       this.bossesCleared++
+      flight.award('ace')
       flight.lastBossClear = flight.time
       if (flight.hull < 3) {
         flight.hull++

@@ -4,6 +4,7 @@ import { clipFrame } from './clip.js'
 import { animations } from './decks.js'
 import { motionAt, symbolAt, flightAnimation, shuffleAnimations } from './motion.js'
 import { project } from './space.js'
+import { depthFinish, sceneryAt } from './scenery.js'
 import { haloAt, illumination } from './lighting.js'
 import { blastAge, cameraKick, makeBlast } from './impact.js'
 import { bossArmorTime, sectors } from './encounters.js'
@@ -106,7 +107,9 @@ for (const route of routes) {
     assert.equal(flight.status, 'clear')
     assert.equal(flight.time, route.duration)
     assert.deepEqual([...visited], route.sectors)
-    assert.deepEqual([...bosses], route.sectors.map((kind) => sectors[kind].boss))
+    assert.deepEqual([...bosses], route.sectors.flatMap((kind) =>
+      route.id === 'test' ? [sectors[kind].boss] : [sectors[kind].rival, sectors[kind].boss]))
+    assert.equal(bosses.size, flight.bossTarget)
     assert.ok(flight.encounters.bossesCleared > 0)
     assert.ok(flight.score > 800)
     assert.notEqual(nextRoute(route).id, route.id)
@@ -176,8 +179,9 @@ test('bosses fire before armor drops and allied pickups repair the hull', () => 
   assert.equal(boss.hp, hp)
   while (boss.age < bossArmorTime) flight.step(step)
   assert.ok(boss.pattern > 0)
+  const beforeImpact = boss.hp
   flight.encounters.shootEnemy(flight, { ...boss })
-  assert.equal(boss.hp, hp - 1)
+  assert.equal(boss.hp, beforeImpact - 1)
   flight.hull = 2
   flight.shards.push({ ...flight.ship, vx: 0, vy: 0, vz: 0, age: 0, index: 0, repair: true })
   flight.moveShards(step)
@@ -198,4 +202,58 @@ test('asteroid impacts create visible blasts that expire, with optional camera r
   const boss = makeBlast(211, 186, -18, 'boss', 0)
   assert.deepEqual(cameraKick([boss], 2, false), [0, 0])
   assert.ok(Math.abs(cameraKick(Array(12).fill(boss), .07, false)[0]) <= 14)
+})
+
+
+test('flybys travel in depth and vary their shapes and palette between sessions', () => {
+  const opening = sceneryAt(0, 25)
+  const sameBodyLater = sceneryAt(2, 25).find((body) => body.id === opening.at(-1).id)
+  assert.ok(sameBodyLater)
+  assert.ok(sameBodyLater.z > opening.at(-1).z)
+  assert.ok(sameBodyLater.y > opening.at(-1).y)
+  const travel = Array.from({ length: 13 }, (_, i) => sceneryAt(i * 6.55, 25)).flat()
+  assert.equal(new Set(travel.map((body) => body.shape)).size, 6)
+  assert.ok(new Set(travel.map((body) => body.size)).size > 5)
+  assert.notDeepEqual(opening, sceneryAt(0, 639))
+  assert.ok(travel.every((body) => body.z < 0))
+  assert.ok(depthFinish(-460, false).blur > depthFinish(-130, false).blur)
+  assert.ok(depthFinish(-460, false).saturation < depthFinish(-130, false).saturation)
+  assert.equal(depthFinish(-460, true).blur, 0)
+})
+
+test('equipment changes firing, repeated capsules upgrade it, and shields absorb hits', () => {
+  const flight = new Flight(routes[0])
+  flight.install('arc')
+  flight.fire()
+  assert.equal(flight.shots.length, 3)
+  flight.install('arc')
+  flight.fire()
+  assert.ok(flight.nextShot < .26)
+  flight.install('rail')
+  flight.fire()
+  assert.equal(flight.shots.at(-1).energy, 2)
+  assert.equal(flight.shots.at(-1).damage, 2)
+  flight.install('nova')
+  assert.ok(flight.achievements.has('arsenal'))
+  flight.install('shield')
+  const hull = flight.hull
+  flight.damage()
+  assert.equal(flight.hull, hull)
+  assert.equal(flight.shield, 0)
+  assert.ok(flight.achievements.has('aegis'))
+})
+
+
+test('Nova splash damages close targets while preserving depth separation', () => {
+  const flight = new Flight(routes[0])
+  flight.rocks.length = 0
+  flight.spawnRock(200, 340, 14, 0, 0, 0, 2)
+  flight.spawnRock(242, 340, 13, 0, 0, 0, 1)
+  flight.spawnRock(225, 340, 13, 0, 0, 0, 1)
+  const deep = flight.rocks[2]
+  deep.z = 90
+  flight.shots = [{ x: 200, y: 340, z: 0, vz: 0, angle: -Math.PI / 2, weapon: 'nova', damage: 2, energy: 1 }]
+  flight.moveShots(0)
+  assert.deepEqual(flight.rocks, [deep])
+  assert.ok(flight.blasts.some((blast) => blast.kind === 'nova'))
 })

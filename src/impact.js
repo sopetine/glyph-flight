@@ -1,6 +1,7 @@
 import { clamp } from './decks.js'
 
 export const blastProfiles = {
+  nova: { duration: .36, radius: 57, color: 4, kick: 2.5, sparks: 18 },
   hit: { duration: .23, radius: 27, color: 4, kick: 0, sparks: 8 },
   split: { duration: .63, radius: 83, color: 3, kick: 6, sparks: 29 },
   boss: { duration: 1.05, radius: 140, color: 4, kick: 13, sparks: 46 },

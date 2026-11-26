@@ -9,6 +9,9 @@ const cues = {
   approach: [196, 288, .55, 'sine', .085],
   boss: [124, 49, .73, 'triangle', .13],
   bossDown: [174, 525, .46, 'triangle', .12],
+  module: [365, 825, .23, 'triangle', .07],
+  shield: [286, 510, .19, 'sine', .07],
+  shieldBlock: [700, 170, .22, 'triangle', .09],
   repair: [310, 610, .25, 'sine', .07],
 }
 const motifs = {

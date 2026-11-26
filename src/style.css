@@ -402,3 +402,40 @@ body.playing .site-head { display: none; }
   background: linear-gradient(90deg,#a6456a,#f3a173);
 }
 .game-screen .boss-hud { inset-inline: 10% -4%; }
+
+.armory-hud {
+  position: absolute;
+  z-index: 2;
+  inset: auto 15px max(38px, calc(env(safe-area-inset-bottom) + 30px));
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+  color: #d5fbff;
+  font: 10px var(--mono);
+  text-shadow: 0 1px 5px #01020a;
+}
+.armory-hud span { color: #80eaff; }
+.flight-toast {
+  position: absolute;
+  z-index: 2;
+  inset: auto 9% max(74px, calc(env(safe-area-inset-bottom) + 65px));
+  pointer-events: none;
+  text-align: center;
+  color: #e9ffa6;
+  font: 12px var(--mono);
+  text-shadow: 0 1px 6px #000, 0 0 10px #020511;
+}
+.flight-panel .flight-log { color: #e0f7a5; margin-top: 8px; }
+.award-list {
+  list-style: none;
+  text-align: left;
+  padding: 0;
+  margin: 0 0 12px;
+  display: grid;
+  gap: 6px;
+  font: 11px/1.35 var(--mono);
+}
+.award-list li { color: #b5c3d7; border-bottom: 1px solid #28364b; padding: 3px 0; }
+.award-list strong { display: block; }
+.award-list .earned strong { color: #d7fa8a; }

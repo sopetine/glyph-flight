@@ -1,6 +1,7 @@
 import { W, H, clamp, lerp, planets, smooth } from './decks.js'
 import { distance, rockDepth } from './space.js'
 import { blastAge, makeBlast } from './impact.js'
+import { modules, weapons } from './armory.js'
 import { Encounters, sectors } from './encounters.js'
 
 export const routes = [
@@ -26,9 +27,26 @@ function seededRandom(initialSeed) {
 }
 
 export class Flight {
-  constructor(route) {
+  constructor(route, visualSeed = route.seed) {
     this.route = route
     this.random = seededRandom(route.seed)
+    this.visualSeed = visualSeed
+    const lootRandom = seededRandom((visualSeed * 1073) ^ route.seed)
+    this.moduleOrder = [...modules]
+    for (let i = this.moduleOrder.length - 1; i > 0; i--) {
+      const j = Math.floor(lootRandom() * (i + 1))
+      const entry = this.moduleOrder[i]
+      this.moduleOrder[i] = this.moduleOrder[j]
+      this.moduleOrder[j] = entry
+    }
+    if (this.moduleOrder[0] === 'pulse') this.moduleOrder.push(this.moduleOrder.shift())
+    this.weapon = 'pulse'
+    this.ranks = { pulse: 1 }
+    this.dropCount = 0
+    this.nextCache = 11
+    this.shield = 0
+    this.hullDamage = 0
+    this.achievements = new Set()
     this.time = 0
     this.status = 'flying'
     this.sector = 0
@@ -37,6 +55,7 @@ export class Flight {
     this.target = { x: this.ship.x, y: this.ship.y }
     this.rocks = []
     this.encounters = new Encounters()
+    this.bossTarget = route.id === 'test' ? 3 : 6
     this.shots = []
     this.shards = []
     this.particles = []
@@ -96,6 +115,33 @@ export class Flight {
     this.nextWave = this.time + Math.max(1.23, (fast ? 2.5 : 2.86) - progress * .57 + this.random() * .38)
   }
 
+  award(id) {
+    if (this.achievements.has(id)) return
+    this.achievements.add(id)
+    this.events.push('award:' + id)
+  }
+
+  dropCache(x, y, z, shield = false) {
+    if (this.shards.length >= 49) return
+    const cargo = shield ? 'shield' : this.moduleOrder[this.dropCount++ % this.moduleOrder.length]
+    this.shards.push({ x, y, z, vx: 0, vy: 145, vz: 4, index: 1, age: 0, cargo })
+  }
+
+  install(cargo) {
+    if (cargo === 'shield') {
+      this.shield = Math.min(2, this.shield + 1)
+      this.events.push('shield')
+      return
+    }
+    this.weapon = cargo
+    this.ranks[cargo] = Math.min(3, (this.ranks[cargo] ?? 0) + 1)
+    this.lastModule = { time: this.time, cargo }
+    this.events.push('module')
+    this.award('salvage')
+    if (this.ranks[cargo] >= 2) this.award('tune')
+    if (Object.keys(this.ranks).length === modules.length) this.award('arsenal')
+  }
+
   addBlast(x, y, z, kind) {
     if (this.blasts.length === 18) this.blasts.shift()
     this.blasts.push(makeBlast(x, y, z, kind, this.time))
@@ -119,6 +165,11 @@ export class Flight {
     this.events.push(big ? 'split' : 'hit')
     this.addBlast(rock.x, rock.y, rock.z, big ? 'split' : 'hit')
     if (big) {
+      this.award('fracture')
+      if (!this.dropCount) {
+        this.dropCache(rock.x, rock.y + 12, rock.z)
+        this.nextCache = this.time + (this.route.id === 'test' ? 12 : 21)
+      }
       for (const direction of [-1, 1]) {
         this.spawnRock(rock.x + direction * rock.r * .53, rock.y, rock.r * .46, direction * (105 + this.random() * 50), rock.vy * .86, rock.kind, 1, true, .044)
       }
@@ -138,12 +189,19 @@ export class Flight {
   }
 
   fire() {
+    const gun = weapons[this.weapon]
+    const rank = this.ranks[this.weapon]
     const spread = this.overdrive > 0
-    const angles = spread ? [-1.78, -Math.PI / 2, -1.36] : [-Math.PI / 2]
-    for (const angle of angles) {
-      this.shots.push({ x: this.ship.x, y: this.ship.y - 25, z: this.ship.z, vz: -8, angle, spread })
+    const angles = spread ? [-.21, 0, .21] : gun.angles
+    for (const offset of angles) {
+      this.shots.push({
+        x: this.ship.x, y: this.ship.y - 25, z: this.ship.z, vz: -8,
+        angle: -Math.PI / 2 + offset, spread, weapon: this.weapon,
+        speed: gun.speed, damage: gun.damage + Number(rank === 3 && !spread),
+        energy: gun.piercing ? rank === 3 ? 3 : 2 : 1, struck: gun.piercing ? new Set() : undefined,
+      })
     }
-    this.nextShot = this.time + (spread ? .13 : .18)
+    this.nextShot = this.time + (spread ? .13 : gun.rate * (1 - (rank - 1) * .16))
   }
 
   step(delta) {
@@ -166,6 +224,10 @@ export class Flight {
 
     if (this.time >= this.nextShot) this.fire()
     this.encounters.step(this, delta)
+    if (this.time >= this.nextCache) {
+      this.dropCache(clamp(this.ship.x, 65, W - 65), 340, -9)
+      this.nextCache = this.time + (this.route.id === 'test' ? 12 : 21)
+    }
     if (this.time >= this.nextWave) this.spawnWave()
     this.moveRocks(delta)
     this.moveShots(delta)
@@ -187,6 +249,8 @@ export class Flight {
       this.escapeBonus = Math.abs(this.ship.x - this.escapeX) < 52
       this.score += 800 + (this.escapeBonus ? 350 : 0)
       this.events.push('clear')
+      if (!this.hullDamage) this.award('ghost')
+      if (this.encounters.bossesCleared === this.bossTarget) this.award('sweep')
     }
     return this.events
   }
@@ -212,21 +276,26 @@ export class Flight {
   moveShots(delta) {
     for (let i = this.shots.length - 1; i >= 0; i--) {
       const shot = this.shots[i]
-      shot.x += Math.cos(shot.angle) * 610 * delta
-      shot.y += Math.sin(shot.angle) * 610 * delta
+      shot.x += Math.cos(shot.angle) * (shot.speed ?? 610) * delta
+      shot.y += Math.sin(shot.angle) * (shot.speed ?? 610) * delta
       shot.z += shot.vz * delta
       if (shot.y < -20 || shot.x < -20 || shot.x > W + 20) {
         this.shots.splice(i, 1)
         continue
       }
-      const impact = this.rocks.findIndex((rock) => rock.delay <= 0 && distance(rock, shot) < rock.r + 3)
+      const impact = this.rocks.findIndex((rock) => rock.delay <= 0 && !shot.struck?.has(rock) && distance(rock, shot) < rock.r + 3)
       if (impact < 0) {
-        if (this.encounters.shootEnemy(this, shot)) this.shots.splice(i, 1)
+        const enemy = this.encounters.shootEnemy(this, shot)
+        if (enemy) {
+          if ((shot.energy = (shot.energy ?? 1) - 1) <= 0) this.shots.splice(i, 1)
+          if (weapons[shot.weapon]?.explosive) this.detonate(shot, enemy)
+        }
         continue
       }
-      this.shots.splice(i, 1)
       const rock = this.rocks[impact]
-      rock.hp--
+      shot.struck?.add(rock)
+      if ((shot.energy = (shot.energy ?? 1) - 1) <= 0) this.shots.splice(i, 1)
+      rock.hp -= shot.damage ?? 1
       if (rock.hp <= 0) {
         this.rocks.splice(impact, 1)
         this.split(rock)
@@ -234,6 +303,24 @@ export class Flight {
         this.addParticles(shot.x, shot.y, 4, 'rock', .23, shot.z)
         this.events.push('hit')
         this.addBlast(shot.x, shot.y, shot.z, 'hit')
+      }
+      if (weapons[shot.weapon]?.explosive) this.detonate(shot, rock)
+    }
+  }
+
+  detonate(shot, direct) {
+    this.addBlast(shot.x, shot.y, shot.z, 'nova')
+    const nearby = [...this.rocks, ...this.encounters.enemies]
+      .filter((target) => target !== direct && distance(target, shot) < 58)
+      .sort((a, b) => distance(a, shot) - distance(b, shot))
+      .slice(0, 2)
+    for (const target of nearby) {
+      const index = this.rocks.indexOf(target)
+      if (index < 0) {
+        this.encounters.damageEnemy(this, target, 1, shot)
+      } else if (--target.hp <= 0) {
+        this.rocks.splice(index, 1)
+        this.split(target)
       }
     }
   }
@@ -246,7 +333,7 @@ export class Flight {
       shard.z ??= 0
       shard.vz ??= 0
       const range = distance(shard, this.ship)
-      if (range < (shard.repair ? 173 : 125) && range > 0) {
+      if (range < (shard.repair || shard.cargo ? 184 : 125) && range > 0) {
         const pull = 1 - Math.exp(-delta * 7)
         shard.vx = lerp(shard.vx, (this.ship.x - shard.x) / range * 223, pull)
         shard.vy = lerp(shard.vy, (this.ship.y - shard.y) / range * 223, pull)
@@ -257,6 +344,7 @@ export class Flight {
       shard.z += shard.vz * delta
       if (range <= 23) {
         this.shards.splice(i, 1)
+        if (shard.cargo) this.install(shard.cargo)
         if (shard.repair && this.hull < 3) {
           this.hull++
           this.events.push('repair')
@@ -294,7 +382,18 @@ export class Flight {
   }
 
   damage(index) {
+    if (this.shield > 0) {
+      this.shield--
+      if (index !== undefined) this.rocks.splice(index, 1)
+      this.protectedUntil = this.time + .85
+      this.ship.invulnerable = true
+      this.addBlast(this.ship.x, this.ship.y, this.ship.z, 'charge')
+      this.events.push('shieldBlock')
+      this.award('aegis')
+      return
+    }
     this.hull--
+    this.hullDamage++
     if (index !== undefined) this.rocks.splice(index, 1)
     this.protectedUntil = this.time + 1.8
     this.ship.invulnerable = true
@@ -325,7 +424,7 @@ export class Flight {
     const pickup = pickupAge < .62 ? { ...this.pickup, y: this.pickup.y - pickupAge * 33 } : null
     return {
       time: this.time,
-      reduced,
+      reduced, visualSeed: this.visualSeed,
       ship: this.ship,
       planet: { kind, x: 230 - approach * 26, y: 198 + approach * 25, size, alpha: .64 + approach * .18 },
       rocks: this.rocks,
@@ -339,7 +438,7 @@ export class Flight {
       particles: this.particles,
       blasts: this.blasts,
       score: this.score,
-      hull: this.hull,
+      hull: this.hull, shield: this.shield, weapon: this.weapon, weaponRank: this.ranks[this.weapon],
       overdrive: this.overdrive > 0,
       chargePulse: this.lastCharge === undefined ? undefined : this.time - this.lastCharge,
       charge: this.charge / chargeTarget,

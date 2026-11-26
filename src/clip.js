@@ -90,7 +90,7 @@ export function clipFrame(time, reduced) {
     makeBlast(210 + 37 * Math.sin(11.08 * 1.06), 285, -19, 'boss', 11.08),
   ].filter((blast) => blastAge(blast, t) >= 0 && blastAge(blast, t) < 1)
   return {
-    time: t, reduced, blasts,
+    time: t, reduced, blasts, visualSeed: 17.61,
     enemies, allies, hostiles, boss,
     ship: { x: shipX, y: shipY, z: (shipY - 600) * .16, tilt: Math.cos(t * 0.81) * 0.16, invulnerable: t > 6.4 && t < 6.95 },
     planet: { kind: 'rings', x: lerp(226, 207, planetApproach), y: lerp(198, 237, planetApproach), size: lerp(320, 470, planetApproach), alpha: 0.91 },

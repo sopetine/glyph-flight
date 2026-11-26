@@ -4,6 +4,8 @@ import { project } from './space.js'
 import { haloAt, illumination } from './lighting.js'
 import { bossArmorTime } from './encounters.js'
 import { blastAge, blastProfiles } from './impact.js'
+import { depthFinish, sceneryAt, skies } from './scenery.js'
+import { weapons } from './armory.js'
 
 const TAU = Math.PI * 2
 const inks = [
@@ -16,9 +18,10 @@ const sectors = {
   ember: { cloud: '#632e37', dusk: '#382025', air: '#f2b368', earth: 4, ash: 11 },
 }
 const rgbInks = inks.map((color) => [1, 3, 5].map((offset) => parseInt(color.slice(offset, offset + 2), 16)))
-const characters = [...new Set(Array.from('.:;+*x%#@,/\\o0O1·-=\'-|─╱╲░▒▓█><×^$![]≡~X'))]
+const characters = [...new Set(Array.from('.:;+*x%#@,/\\o0O1·-=\'-|─╱╲░▒▓█><×^$![]≡~XWIRSHM°'))]
 const glyphIndex = new Map(characters.map((char, index) => [char, index]))
-const glyphSize = 22
+const glyphSize = 32
+const hullGlyphs = { '█': '#', '▓': '%', '▒': ':', '░': '.' }
 
 function surface(width = W, height = H) {
   const canvas = document.createElement('canvas')
@@ -29,7 +32,7 @@ function surface(width = W, height = H) {
 
 function makeGlyphAtlas() {
   const atlas = surface(characters.length * glyphSize, inks.length * glyphSize)
-  atlas.font = 'bold 17px ui-monospace, Menlo, monospace'
+  atlas.font = 'bold 24px ui-monospace, Menlo, monospace'
   atlas.textAlign = 'center'
   atlas.textBaseline = 'middle'
   inks.forEach((ink, row) => {
@@ -161,10 +164,17 @@ function blend(ctx, x, y, size, color, strength) {
 }
 
 export class AnsiRenderer {
-  constructor(output) {
+  constructor(output, quality) {
     this.output = output
-    this.base = surface()
-    this.light = surface()
+    this.quality = quality
+    const layer = () => surface(W * quality, H * quality)
+    this.base = layer()
+    this.light = layer()
+    this.backdrop = layer()
+    this.scratch = layer()
+    for (const ctx of [output, this.base, this.light, this.backdrop, this.scratch]) {
+      ctx.setTransform(quality, 0, 0, quality, 0, 0)
+    }
     this.atlas = makeGlyphAtlas()
     this.haloAtlas = makeHaloAtlas()
     this.dust = makeDust()
@@ -176,7 +186,8 @@ export class AnsiRenderer {
     const ctx = this.light
     ctx.globalAlpha = opacity
     ctx.drawImage(this.atlas, glyphSize * index, glyphSize * color, glyphSize, glyphSize,
-      Math.round(x - size / 2), Math.round(y - size / 2), size, size)
+      Math.round((x - size / 2) * this.quality) / this.quality,
+      Math.round((y - size / 2) * this.quality) / this.quality, size, size)
   }
 
   glow(x, y, z, size, color, power) {
@@ -189,20 +200,25 @@ export class AnsiRenderer {
     ctx.globalCompositeOperation = 'source-over'
   }
 
-  space(t, cx, cy, planetRadius, theme) {
+  space(t, bodies, theme) {
     const ctx = this.base
     ctx.fillStyle = '#080914'
     ctx.fillRect(0, 0, W, H)
-    blend(ctx, cx - 65, cy - 49, 274, theme.cloud, '73')
-    blend(ctx, 103, 359, 229, theme.dusk, '77')
+    blend(ctx, 103, 359, 229, theme.dusk, '55')
     blend(ctx, 339, 571, 217, '#0b3550', '29')
+    for (const body of bodies) {
+      const [x, y] = project(body.x, body.y, body.z)
+      ctx.globalAlpha = body.alpha * .83
+      blend(ctx, x - 36, y - 24, 225, skies[body.style].cloud, '91')
+    }
+    ctx.globalAlpha = 1
     ctx.drawImage(this.dust, 0, 0)
     for (const [x, y, z, bright] of stars) {
       const [px, py, scale] = project(x, (y + t * 28 * (1 + z / 650)) % H, z)
       ctx.fillStyle = bright ? '#85acdd' : '#576085'
       ctx.globalAlpha = bright ? .65 : .38
       ctx.fillRect(px, py, bright ? 2 : 1, bright ? 2 : 1)
-      if (bright && (z > -115 || Math.hypot(px - cx, py - cy) > planetRadius)) {
+      if (bright) {
         this.glyph('+', px, py, scale * 16, 5, .45)
       }
     }
@@ -246,15 +262,15 @@ export class AnsiRenderer {
 
   planet(animation, body, t, reduced, previous, mix = 1) {
     const r = body.size * .36
-    const origin = { ...body, z: -115 }
+    const origin = { ...body, z: body.z ?? -115 }
     const [cx, cy, viewScale] = project(origin.x, origin.y, origin.z)
     const R = r * viewScale
-    const specialOrbit = animation === 'orbit'
-    const hasOrbit = body.kind === 'rings' || specialOrbit
+    const specialOrbit = animation === 'orbit' && r > 85
+    const hasOrbit = body.shape === 'ring' || body.shape === undefined && body.kind === 'rings' || specialOrbit
     if (hasOrbit) this.orbit(origin, r, t, specialOrbit, false)
 
     const ctx = this.light
-    const theme = sectors[body.kind]
+    const theme = skies[body.style] ?? sectors[body.kind]
     const base = ctx.createRadialGradient(cx - R * .58, cy - R * .52, R * .06, cx - R * .35, cy - R * .25, R * 1.50)
     base.addColorStop(0, theme.cloud)
     base.addColorStop(.56, theme.dusk)
@@ -284,7 +300,7 @@ export class AnsiRenderer {
     const aspect = 1.36
     let index = 0
     const tick = Math.floor(t * (animation === 'rain' ? 15 : 9))
-    const yaw = t * .56
+    const yaw = t * .56 + (body.tilt ?? 0)
     const echoes = animation === 'echo' && !reduced
     for (let y = -.98; y < 1; y += glyphRadius * aspect) {
       for (let x = -.98; x < 1; x += glyphRadius) {
@@ -297,7 +313,7 @@ export class AnsiRenderer {
         const continents = .51 * Math.sin(longitude * 4 + lat * 7) +
           .28 * Math.cos(longitude * 9 - lat * 17) + .13 * Math.sin(longitude * 23 + lat * 29)
         const grit = .58 * Math.cos(longitude * 36 + lat * 52) * Math.sin(longitude * 27 - lat * 33)
-        const day = illumination(x, y, z)
+        const day = illumination(x, y, z) * (body.shape === 'eclipse' ? .56 : 1)
         const rim = (1 - z) ** 2.5 * clamp(day * 1.9, 0, 1)
         const shade = clamp(.10 + day * .77 + (strata * .15 + continents * .23 + grit * .14) * (.23 + day), .055, 1)
         const [dx, dy, dz, phase, alpha] = motionAt(animation, x, y, z, t)
@@ -338,7 +354,7 @@ export class AnsiRenderer {
       }
     }
     if (hasOrbit) this.orbit(origin, r, t, specialOrbit, true)
-    if (!reduced) this.motif(animation, cx, cy, R, t)
+    if (!reduced && R > 52) this.motif(animation, cx, cy, R, t)
   }
 
   motif(animation, x, y, radius, t) {
@@ -471,13 +487,14 @@ export class AnsiRenderer {
         const tint = energy ? (grit > .73 ? 7 : materialInk) :
           flash > .34 && score > .68 ? 12 :
           score > .83 && grit > .57 ? (material === 'ship' ? 7 : 12) :
-          score < .42 && material === 'matte' ? 13 : materialInk
-        const char = energy ? '+*x·'[Math.floor(cycle(grit + t * .91) * 4)] :
+          score < .31 && material === 'matte' ? 13 : materialInk
+        const mark = energy ? '+*x·'[Math.floor(cycle(grit + t * .91) * 4)] :
           score < .27 ? '·' : symbolAt(id, score, phase, i * 57 + n, tick)
+        const char = hullGlyphs[mark] ?? mark
         glyphs.set(cell, {
           z: localDepth, char, tint, x: centerX + col * spacing, y: centerY + row * spacing,
           size: (energy ? 12.3 : 13.0 + 3.0 * score) * perspective,
-          alpha: opacity * (energy ? .87 : .34 + score * .65),
+          alpha: opacity * (energy ? .89 : .48 + score * .51),
         })
       }
     }
@@ -525,15 +542,15 @@ export class AnsiRenderer {
 
   enemy(item, id, t, reduced, ship) {
     const age = reduced ? 0 : item.age
-    const tint = [9, 3, 8][item.kind]
-    const scale = item.boss ? 47 : 21
+    const tint = item.rival ? [6, 2, 4][item.kind] : [9, 3, 8][item.kind]
+    const scale = item.rival ? 52 : item.boss ? 47 : 21
     const pitch = Math.sin(age * 1.5) * .22
     this.mesh(hostileHulls[item.kind], item, scale, pitch, item.tilt * 1.6, Math.PI + item.tilt, id, t, tint, 1, 1, 'hull')
     const depth = item.z + (item.boss ? 23 : 12)
     const [x,y,zoom] = project(item.x, item.y + scale * .22, depth)
     const powered = .46 + Math.sin(age * (item.kind + 3.4)) * .21
     this.glow(x, y, depth, item.boss ? 28 : 12, tint, powered)
-    this.glyph(item.boss ? ['≡','O','×'][item.kind] : '+', x, y, (item.boss ? 34 : 18) * zoom, 7, .91)
+    this.glyph(item.boss ? (item.rival ? ['H','R','M'][item.kind] : ['≡','O','×'][item.kind]) : '+', x, y, (item.boss ? 34 : 18) * zoom, 7, .91)
     if (!item.boss) return
     const armored = item.age < bossArmorTime
     if (armored) {
@@ -556,7 +573,7 @@ export class AnsiRenderer {
       this.glyph('.+#'[i % 3], px, py, 18 * perspective, tint, .70)
     }
     const warning = item.nextShot - item.age
-    if (item.kind === 1 && warning <= .52 && warning > 0) {
+    if (item.kind === 1 && !item.rival && warning <= .52 && warning > 0) {
       const aim = clamp(ship.x, 118, 282) + (item.pattern % 2 ? -9 : 9)
       for (let lane = 0; lane < 6; lane++) {
         for (let j = 0; j < 9; j++) {
@@ -640,9 +657,17 @@ export class AnsiRenderer {
         const separation = Math.abs((item.z ?? 0) - (state.ship.z ?? 0))
         const travel = clamp((separation - item.r) / 45, 0, 1)
         this.mesh(asteroids[item.kind], item, item.r * 1.05, t * .91 + item.phase, t * .52 + item.phase,
-          state.reduced ? 0 : item.rotation, id, t, travel > .34 ? 1 : 3, 1 - travel * .59)
+          state.reduced ? 0 : item.rotation, id, t, travel > .38 ? 2 : 3, 1 - travel * .43)
       } else if (type === 'ship' || type === 'ally') {
         this.ship(item, id, t, type === 'ally')
+        if (type === 'ship' && state.shield > 0) {
+          for (let i = 0; i < 26; i++) {
+            const angle = i / 26 * TAU + t * .85
+            const [x,y,zoom] = project(item.x + Math.cos(angle) * 43,
+              item.y + Math.sin(angle) * 33, (item.z ?? 0) + Math.sin(angle) * 19)
+            this.glyph(i % 3 ? '·' : '+', x, y, 15 * zoom, state.shield > 1 ? 2 : 5, .77)
+          }
+        }
       } else if (type === 'enemy') {
         this.enemy(item, id, t, state.reduced, state.ship)
       } else if (type === 'hostile') {
@@ -652,11 +677,13 @@ export class AnsiRenderer {
         this.mesh(octahedron, item, 4.6, t * 2.2, .12, item.angle - Math.PI / 2, id, t, 8, 1, 1.6, 'energy')
         this.glyph('·', x, y, 13 * scale, 7)
       } else if (type === 'shard') {
-        const tint = item.repair ? 6 : 4
-        this.mesh(octahedron, item, item.repair ? 9 : 7, t * 2.1 + item.index, t * 2.4, t * 1.17, id, t, tint, 1, 1, 'energy')
+        const cargo = weapons[item.cargo]
+        const mark = item.cargo === 'shield' ? 'S' : cargo?.mark ?? '+'
+        const tint = item.cargo === 'shield' ? 5 : cargo?.color ?? (item.repair ? 6 : 4)
+        this.mesh(octahedron, item, item.cargo ? 13 : item.repair ? 9 : 7, t * 2.1 + item.index, t * 2.4, t * 1.17, id, t, tint, 1, 1, 'energy')
         const [x,y,scale] = project(item.x, item.y, item.z)
-        this.glow(x, y, item.z, 15, tint, .37)
-        this.glyph('+', x, y, (item.repair ? 19 : 15) * scale, 7)
+        this.glow(x, y, item.z, item.cargo ? 23 : 15, tint, .43)
+        this.glyph(mark, x, y, (item.cargo ? 25 : item.repair ? 19 : 15) * scale, 7)
       } else if (type === 'particle') {
         const [x,y,scale] = project(item.x, item.y, item.z)
         const char = symbolAt(id, 1 - item.age / 2, item.alpha, item.index, Math.floor(t * 20))
@@ -665,13 +692,14 @@ export class AnsiRenderer {
         this.glyph(char, x, y, (16 + item.index % 7) * scale, color, item.alpha)
       } else {
         const [x,y,scale] = project(item.x, item.y, item.z)
-        const color = item.spread ? 4 : 5
-        this.glow(x, y, item.z, 19, color, .65)
+        const gun = weapons[item.weapon] ?? weapons.pulse
+        const color = item.spread ? 4 : gun.color
+        this.glow(x, y, item.z, gun.explosive ? 25 : 19, color, .65)
         this.mesh(octahedron, item, 3.2, -.16, 0, item.angle + Math.PI / 2, id, t, color, .93, 3.4, 'energy')
         const flicker = Math.floor(cycle(t * 6 + item.y * .03) * 4)
         for (let i = 0; i < 4; i++) {
-          const offset = i * 6.1 * scale
-          this.glyph('+:|·'[(flicker + i) % 4], x - Math.cos(item.angle) * offset,
+          const offset = i * (gun.piercing ? 9.8 : 6.1) * scale
+          this.glyph(i === 0 ? gun.mark : '+:|·'[(flicker + i) % 4], x - Math.cos(item.angle) * offset,
             y - Math.sin(item.angle) * offset, (15 - i * 2) * scale, i === 0 ? 7 : color, 1 - i * .20)
         }
       }
@@ -711,22 +739,83 @@ export class AnsiRenderer {
     }
   }
 
+  scenery(animation, state, bodies, time) {
+    const key = Math.floor(state.time * 26)
+    if (this.backdropKey === key && this.backdropAnimation === animation &&
+        this.backdropReduced === state.reduced && this.backdropSeed === state.visualSeed) return
+    this.backdropKey = key
+    this.backdropAnimation = animation
+    this.backdropReduced = state.reduced
+    this.backdropSeed = state.visualSeed
+
+    const foreground = this.light
+    const ctx = this.backdrop
+    ctx.clearRect(0, 0, W, H)
+    for (const body of bodies) {
+      this.light = this.scratch
+      this.scratch.clearRect(0, 0, W, H)
+      const visible = body.alpha
+      if (body.shape === 'comet') {
+        for (let i = 0; i < 49; i++) {
+          const age = i / 49
+          const depth = body.z - age * 82
+          const [x,y,scale] = project(body.x - age * 134, body.y - age * 145 +
+            Math.sin(i * 1.62 + time * 4) * (4 + age * 20), depth)
+          this.glyph('°+:*x'[i % 5], x, y, (17 - age * 8) * scale,
+            i % 5 === 0 ? 7 : skies[body.style].earth, .87 * (1 - age))
+          if (i % 9 === 0) this.glow(x, y, depth, 24, skies[body.style].earth, .25 * (1 - age))
+        }
+      }
+      if (body.shape === 'crystal') {
+        for (let i = 0; i < 4; i++) {
+          const crystal = { x: body.x + (i - 1.5) * 22, y: body.y + Math.sin(i * 2) * 32, z: body.z + i * 18, kind: i }
+          this.mesh(octahedron, crystal, body.size * (.061 + i * .009), .4 + time * .19 + i,
+            .8 + time * .30 + i, body.tilt + i * .46, animation.id, time, skies[body.style].earth, .77, 1.55)
+        }
+      } else {
+        const size = body.shape === 'comet' ? body.size * .43 : body.shape === 'binary' ? body.size * .70 : body.size
+        const focus = { ...body, alpha: .93, size }
+        this.planet(animation.id, focus, time, state.reduced, state.reduced ? undefined : state.previousAnimation, state.mix)
+        if (body.shape === 'binary') {
+          const angle = time * .68 + body.tilt
+          this.planet(animation.id, { ...focus, x: focus.x + Math.cos(angle) * 83, y: focus.y + Math.sin(angle) * 43,
+            z: focus.z + Math.sin(angle) * 47, size: size * .42 }, time, state.reduced)
+        }
+      }
+      const finish = depthFinish(body.z, state.reduced)
+      ctx.globalAlpha = visible * finish.opacity
+      if ('filter' in ctx) ctx.filter = 'saturate(' + finish.saturation + ') blur(' + finish.blur * this.quality + 'px)'
+      ctx.drawImage(this.scratch.canvas, 0, 0, W, H)
+      if ('filter' in ctx) ctx.filter = 'none'
+    }
+    ctx.globalAlpha = 1
+    this.light = foreground
+  }
+
   draw(animation, state) {
     const t = state.reduced ? 0 : state.time
     this.blasts = state.blasts.map((blast) => ({ ...blast, age: blastAge(blast, state.time) }))
-    const [cx, cy, scale] = project(state.planet.x, state.planet.y, -115)
+    const bodies = sceneryAt(state.time, state.visualSeed, state.reduced)
+    if (!state.reduced) {
+      for (const body of bodies) {
+        const [, , scale] = project(body.x, body.y, body.z)
+        body.x -= (state.ship.x - W / 2) * scale * .19
+        body.y -= (state.ship.y - H * .79) * scale * .14
+      }
+    }
     this.light.globalAlpha = 1
     this.light.clearRect(0,0,W,H)
-    this.space(t, cx, cy, state.planet.size * .36 * scale, sectors[state.planet.kind])
+    this.space(t, bodies, sectors[state.planet.kind])
     this.sectorEffects(state.planet.kind, t)
-    this.planet(animation.id, state.planet, t, state.reduced,
-      state.reduced ? undefined : state.previousAnimation, state.reduced ? 1 : state.mix)
+    this.scenery(animation, state, bodies, t)
+    this.light.globalAlpha = 1
+    this.light.drawImage(this.backdrop.canvas, 0, 0, W, H)
     this.actors(animation.id, state, t)
     this.effects(state)
 
     const out = this.output
     out.globalAlpha = 1
-    out.drawImage(this.base.canvas, 0, 0)
-    out.drawImage(this.light.canvas, 0, 0)
+    out.drawImage(this.base.canvas, 0, 0, W, H)
+    out.drawImage(this.light.canvas, 0, 0, W, H)
   }
 }
